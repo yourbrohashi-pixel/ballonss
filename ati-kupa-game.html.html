@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Balloon Love Game 🎈</title>
+  <style>
+    :root {
+      --pink-bg: #ffd1e6;
+      --ui-pink: #ff8fc5;
+      --deep-pink: #ff5aa5;
+      --text-dark: #5a2a45;
+      --white: #fff;
+    }
+    html, body {
+      margin: 0; height: 100%; overflow: hidden; background: var(--pink-bg);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Noto Sans, Ubuntu, "Helvetica Neue", Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      color: black(--text-dark);
+    }
+    #gameCanvas { display:block; width:100vw; height:100vh; }
+
+    .hud {
+      position: fixed; inset: 0; pointer-events: none;
+    }
+    .score {
+      position: absolute; left: 16px; top: 16px; pointer-events: none;
+      background: rgba(255,255,255,0.7); border-radius: 16px; padding: 8px 14px; font-weight: 700; font-size: 18px;
+      box-shadow: 0 6px 18px rgba(0,0,0,.08);
+    }
+    .overlay {
+      position: absolute; inset: 0; display: grid; place-items: center; padding: 24px;
+      pointer-events: auto; text-align: center;
+      background: radial-gradient(1200px 1200px at 50% -10%, rgba(255, 138, 187, 0.25), rgba(255, 209, 230, 0.4));
+      animation: floatBg 8s ease-in-out infinite;
+    }
+    @keyframes floatBg { 0%,100%{ filter:hue-rotate(0deg)} 50%{ filter:hue-rotate(-10deg)} }
+
+    .card {
+      max-width: 520px; width: min(92vw, 520px);
+      background: var(--white); border-radius: 28px; padding: 28px 24px;
+      box-shadow: 0 20px 60px rgba(255,90,165,.35);
+    }
+    .title { font-size: clamp(28px, 6vw, 40px); margin: 6px 0 10px; color: var(--deep-pink); font-weight: 900; letter-spacing: .5px; }
+    .subtitle { font-size: clamp(16px, 3.6vw, 18px); opacity: .85; }
+    .btn {
+      display:inline-block; margin-top:18px; padding: 12px 22px; font-weight: 800; font-size: 18px;
+      border: none; border-radius: 999px; background: linear-gradient(135deg, var(--ui-pink), var(--deep-pink));
+      color: white; cursor: pointer; box-shadow: 0 12px 30px rgba(255,90,165,.45);
+      transition: transform .06s ease, filter .2s ease; pointer-events: auto;
+    }
+    .btn:active { transform: translateY(1px) scale(.99); filter: brightness(.97); }
+
+    .notice { font-size: clamp(18px, 4.2vw, 22px); font-weight: 800; color: var(--text-dark); }
+    .big-love { font-size: clamp(32px, 8vw, 72px); font-weight: 900; color: var(--deep-pink); text-shadow: 0 6px 0 rgba(255,255,255,.6);} 
+
+    /* Mobile-friendly hit cue */
+    .tap-tip { font-size: 14px; opacity: .7; margin-top: 6px; }
+
+    /* Hide overlays during play/end via JS */
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas"></canvas>
+
+  <!-- HUD -->
+  <div class="hud" aria-live="polite">
+    <div class="score" id="scoreBox">Score: 0 / 50</div>
+    
+    <!-- Start overlay -->
+    <div class="overlay" id="startOverlay">
+      <div class="card">
+        <div class="notice">mommy u can do it 💖</div>
+        <h1 class="title">Pop the Balloons!</h1>
+        <p class="subtitle">Tap or click the balloons as they fall. Each pop shows <b>love</b> and earns 1 point. Reach <b>50</b> to win!</p>
+        <div class="tap-tip">Tip: You can tap with multiple fingers 😉</div>
+        <button class="btn" id="startBtn">Start</button>
+      </div>
+    </div>
+
+    <!-- End overlay -->
+    <div class="overlay hidden" id="endOverlay">
+      <div class="card">
+        <div class="notice" id="endNotice">monny u did it 🎉</div>
+        <h2 class="big-love" id="bigLove">Love you 🌹</h2>
+        <button class="btn" id="restartBtn">Play again</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // --- Canvas setup ---
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreBox = document.getElementById('scoreBox');
+
+    const startOverlay = document.getElementById('startOverlay');
+    const endOverlay = document.getElementById('endOverlay');
+    const startBtn = document.getElementById('startBtn');
+    const restartBtn = document.getElementById('restartBtn');
+
+    let W, H, dpr;
+    function resize(){
+      dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      W = canvas.width = Math.floor(innerWidth * dpr);
+      H = canvas.height = Math.floor(innerHeight * dpr);
+      canvas.style.width = innerWidth + 'px';
+      canvas.style.height = innerHeight + 'px';
+      ctx.setTransform(dpr,0,0,dpr,0,0); // draw in CSS pixels
+    }
+    addEventListener('resize', resize);
+    resize();
+
+    // --- Game state ---
+    const TARGET_SCORE = 50;
+    let score = 0;
+    let playing = false;
+    let lastSpawn = 0;
+    let spawnEvery = 550; // ms
+    const balloons = [];
+    const puffs = []; // Love text particles when pop
+
+    // --- Sound (Web Audio API) ---
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = new AudioCtx();
+    let unlocked = false;
+    function unlockAudio(){
+      if(unlocked) return;
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.connect(g); g.connect(audioCtx.destination);
+      g.gain.value = 0; o.start(); setTimeout(()=>{o.stop();}, 10);
+      unlocked = true;
+    }
+    function popSound(){
+      // Cute pop: quick pitch drop + noise burst
+      const now = audioCtx.currentTime;
+
+      // sine blip
+      const o = audioCtx.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(700, now);
+      o.frequency.exponentialRampToValueAtTime(180, now + 0.08);
+
+      // envelope
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.4, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.start(now);
+      o.stop(now + 0.15);
+
+      // tiny noise burst for pop texture
+      const bufferSize = 0.05 * audioCtx.sampleRate;
+      const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for(let i=0;i<bufferSize;i++) data[i] = (Math.random()*2-1) * Math.pow(1 - i/bufferSize, 4);
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = buffer;
+      const gn = audioCtx.createGain();
+      gn.gain.setValueAtTime(0.3, now);
+      gn.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+      noise.connect(gn); gn.connect(audioCtx.destination);
+      noise.start(now); noise.stop(now + 0.08);
+    }
+
+    // --- Helpers ---
+    function rand(min, max){ return Math.random()*(max-min)+min; }
+    function pastel(){
+      const hues = [340, 355, 5, 330, 300, 0, 20, 25]; // warm reds/pinks
+      const h = hues[Math.floor(Math.random()*hues.length)];
+      const s = rand(65, 85);
+      const l = rand(70, 85);
+      return `hsl(${h} ${s}% ${l}%)`;
+    }
+
+    // --- Balloon object ---
+    function makeBalloon(){
+      const r = rand(16, 30);
+      return {
+        x: rand(r, innerWidth - r),
+        y: -r - 10,
+        r,
+        vy: rand(60, 110) / 100, // px per ms (in CSS px)
+        color: pastel(),
+        popped: false,
+      };
+    }
+
+    function drawBalloon(b){
+      // body (ellipse) + knot + string
+      ctx.save();
+      ctx.translate(b.x, b.y);
+
+      // string
+      ctx.beginPath();
+      ctx.moveTo(0, b.r+8);
+      for(let i=0;i<6;i++){
+        const dx = (i%2===0? -1:1) * 4;
+        ctx.quadraticCurveTo(dx, b.r+12 + i*8, 0, b.r+18 + i*8);
+      }
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(90,42,69,.4)';
+      ctx.stroke();
+
+      // body
+      ctx.beginPath();
+      ctx.ellipse(0,0,b.r*0.85,b.r,0,0,Math.PI*2);
+      const grad = ctx.createRadialGradient(-b.r*0.3,-b.r*0.3, b.r*0.2, 0,0, b.r);
+      grad.addColorStop(0, 'rgba(255,255,255,.9)');
+      grad.addColorStop(0.2, 'rgba(255,255,255,.6)');
+      grad.addColorStop(1, b.color);
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      // knot
+      ctx.beginPath();
+      ctx.moveTo(-3,b.r);
+      ctx.lineTo(3,b.r);
+      ctx.lineTo(0,b.r+6);
+      ctx.closePath();
+      ctx.fillStyle = b.color;
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    // --- Puff/Love particle ---
+    function addPuff(x,y){
+      puffs.push({ x, y, vy: -0.6, life: 1000, t: 0, text: 'love', scale: 1 });
+    }
+    function drawPuffs(dt){
+      for(let i=puffs.length-1;i>=0;i--){
+        const p = puffs[i];
+        p.t += dt; p.y += p.vy * dt; p.scale = 1 + Math.min(0.4, p.t/800);
+        const alpha = Math.max(0, 1 - p.t / p.life);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = `bold ${Math.max(16, 22 * p.scale)}px system-ui, sans-serif`;
+        ctx.fillStyle = '#c2185b';
+        ctx.textAlign = 'center';
+        ctx.fillText(p.text, p.x, p.y);
+        ctx.restore();
+        if(p.t >= p.life) puffs.splice(i,1);
+      }
+    }
+
+    // --- Input handling (pointer) ---
+    function handlePop(px, py){
+      // find top-most balloon containing the point
+      for(let i=balloons.length-1;i>=0;i--){
+        const b = balloons[i];
+        const dx = px - b.x;
+        const dy = py - b.y;
+        // approximate ellipse hit by scaling x-radius
+        const hit = (dx*dx)/(b.r*0.85*b.r*0.85) + (dy*dy)/(b.r*b.r) <= 1;
+        if(hit && !b.popped){
+          b.popped = true;
+          balloons.splice(i,1);
+          score++;
+          scoreBox.textContent = `Score: ${score} / ${TARGET_SCORE}`;
+          addPuff(px, py);
+          popSound();
+          if(score >= TARGET_SCORE){
+            endGame();
+          }
+          return;
+        }
+      }
+    }
+
+    canvas.addEventListener('pointerdown', (e)=>{
+      if(!playing) return;
+      unlockAudio();
+      const rect = canvas.getBoundingClientRect();
+      const px = (e.clientX - rect.left);
+      const py = (e.clientY - rect.top);
+      handlePop(px, py);
+    }, { passive: true });
+
+    // --- Game loop ---
+    let last = 0;
+    function loop(ts){
+      if(!playing){ requestAnimationFrame(loop); return; }
+      if(!last) last = ts;
+      const dt = ts - last; // ms
+      last = ts;
+
+      // Clear
+      ctx.clearRect(0,0,innerWidth,innerHeight);
+
+      // Spawn
+      if(ts - lastSpawn > spawnEvery){
+        lastSpawn = ts;
+        const toSpawn = Math.random() < 0.3 ? 2 : 1; // sometimes 2 balloons
+        for(let i=0;i<toSpawn;i++) balloons.push(makeBalloon());
+      }
+
+      // Update + draw balloons
+      for(let i=balloons.length-1;i>=0;i--){
+        const b = balloons[i];
+        b.y += b.vy * dt;
+        drawBalloon(b);
+        if(b.y - b.r > innerHeight + 40){
+          // missed balloon: just remove
+          balloons.splice(i,1);
+        }
+      }
+
+      // Puffs
+      drawPuffs(dt);
+
+      requestAnimationFrame(loop);
+    }
+
+    // --- Start/End controls ---
+    function startGame(){
+      score = 0; scoreBox.textContent = `Score: ${score} / ${TARGET_SCORE}`;
+      balloons.length = 0; puffs.length = 0; last = 0; lastSpawn = 0; playing = true;
+      startOverlay.classList.add('hidden');
+      endOverlay.classList.add('hidden');
+      requestAnimationFrame(loop);
+    }
+
+    function endGame(){
+      playing = false;
+      setTimeout(()=>{
+        endOverlay.classList.remove('hidden');
+      }, 400);
+    }
+
+    startBtn.addEventListener('click', ()=>{ unlockAudio(); startGame(); });
+    restartBtn.addEventListener('click', ()=>{ startGame(); });
+
+    // Keyboard accessibility: Enter to start/restart
+    addEventListener('keydown', (e)=>{
+      if(e.key === 'Enter'){
+        if(startOverlay && !startOverlay.classList.contains('hidden')){ unlockAudio(); startGame(); }
+        else if(endOverlay && !endOverlay.classList.contains('hidden')){ startGame(); }
+      }
+    });
+
+    // Prevent scroll on touch while playing
+    addEventListener('touchmove', (e)=>{ if(playing) e.preventDefault(); }, { passive:false });
+  </script>
+</body>
+</html>
